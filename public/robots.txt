@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://parallel-connect.vercel.app/sitemap.xml
+Sitemap: https://parallel-connect.paperino.site/sitemap.xml
