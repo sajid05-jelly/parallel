@@ -263,9 +263,11 @@ signalingState=${sigState}\n`);
 
     this.peerConnection.onicecandidate = (event) => {
         if (event.candidate && this.signaling) {
-          // In anywhere mode, we don't want host candidates
+          // Drop IPv6 host candidates in anywhere mode, keep IPv4 host for fast local transfers
           if (event.candidate.candidate.includes('typ host') && (!this.mode || this.mode === 'anywhere')) {
-             return;
+            const parts = event.candidate.candidate.split(' ');
+            const ip = parts[4] || '';
+            if (ip.includes(':')) return;
           }
         console.log('[ReceiverTransport] Sending ICE candidate to sender');
         this._outgoingIceQueue.push(event.candidate);

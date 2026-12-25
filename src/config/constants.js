@@ -1,12 +1,12 @@
 
 export const MAX_FILES_PER_TRANSFER = Number(import.meta.env.VITE_MAX_FILES_PER_TRANSFER) || 50;
 
-// 48KB chunks stay safely under the 64KB SCTP limit across all browsers while tripling throughput vs 16KB.
-export const WEBRTC_CHUNK_SIZE = 49152; // 48 KB
+// 32KB chunks double throughput vs 16KB while avoiding 48KB-64KB UDP fragmentation drops on mobile 4G/5G hotspots.
+export const WEBRTC_CHUNK_SIZE = 32768; // 32 KB
 
-// 2MB high-water / 512KB low-water saturates high-BDP WAN links without causing mobile SCTP bufferbloat
-export const HIGH_WATER_MARK = 2 * 1024 * 1024; // 2 MB
-export const LOW_WATER_MARK = 512 * 1024; // 512 KB
+// 1MB high-water / 256KB low-water saturates WAN/LAN links without overflowing mobile SCTP buffers during large videos
+export const HIGH_WATER_MARK = 1 * 1024 * 1024; // 1 MB
+export const LOW_WATER_MARK = 256 * 1024; // 256 KB
 
 
 

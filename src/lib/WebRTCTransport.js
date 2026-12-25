@@ -382,10 +382,8 @@ export class WebRTCTransport {
       } else if (state === 'disconnected') {
         this._iceHealthy = false;
         this._logDiagnostics('ICE_DISCONNECTED');
-        if (this.status === 'TRANSFERRING' || this.status === 'CONNECTED') {
-          this._updateStatus('RECOVERING');
-        }
-        // Single recovery entry point
+        // Pause send loop safely, but let _attemptRecovery() wait 3s for natural ICE self-healing
+        // before flashing 'RECOVERING' ("Reconnecting...") in the UI.
         this._attemptRecovery();
 
       } else if (state === 'failed') {
@@ -565,6 +563,9 @@ signalingState=${this.peerConnection?.signalingState}\n`);
       }
 
       // ── Phase 3: Controlled ICE restart (single-flight, max 5 attempts) ──
+      if (this.status === 'TRANSFERRING' || this.status === 'CONNECTED') {
+        this._updateStatus('RECOVERING');
+      }
       const MAX_ATTEMPTS = 5;
       let delay = 2000;
 
@@ -1000,10 +1001,10 @@ signalingState=${this.peerConnection?.signalingState}\n`);
     const chunkSize = this._negotiatedChunkSize;
     const totalChunks = fileInfo.totalChunks;
 
-    const DYNAMIC_HIGH_WATER_MARK = HIGH_WATER_MARK || 2 * 1024 * 1024;
-    const DYNAMIC_LOW_WATER_MARK = LOW_WATER_MARK || 512 * 1024;
-    // MAX_IN_FLIGHT limits how far ahead of ACKs we can get without choking WAN BDP.
-    const MAX_IN_FLIGHT = 8 * 1024 * 1024;
+    const DYNAMIC_HIGH_WATER_MARK = HIGH_WATER_MARK || 1 * 1024 * 1024;
+    const DYNAMIC_LOW_WATER_MARK = LOW_WATER_MARK || 256 * 1024;
+    // MAX_IN_FLIGHT 4MB supports ~80MB/s at 50ms RTT without overflowing mobile SCTP buffers on large videos.
+    const MAX_IN_FLIGHT = 4 * 1024 * 1024;
     const BATCH_SIZE = 16; 
 
     if (this.dataChannel) {
@@ -1283,20 +1284,20 @@ signalingState=${this.peerConnection?.signalingState}\n`);
         const watchdogElapsed = (now - this._watchdogStartTime) / 1000;
         
         if (this.status === 'TRANSFERRING' && buffered > 0) {
-          if (watchdogElapsed >= 15) { // Evaluate every 15 seconds
+          if (watchdogElapsed >= 20) { // Evaluate every 20 seconds
             const bytesSentInWindow = actualSentBytes - this._watchdogBytes;
             const trueAverageSpeed = bytesSentInWindow / watchdogElapsed;
 
-            // Upgrade ONCE to TCP/TLS Relay if carrier UDP throttling (< 450 KB/s for 15s) or stall is detected.
-            // Never loop recovery once already on TCP/TLS relay.
-            if (trueAverageSpeed < 450 * 1024 && !this._forceRelayFallback && this.mode === 'anywhere') {
-              console.warn('[WebRTCTransport] UDP THROTTLE / STALL DETECTED! Avg speed: ' + Math.round(trueAverageSpeed / 1024) + ' KB/s. Upgrading once to TCP/TLS Relay.');
+            // Never interrupt an active video/file transfer that is making progress!
+            // Only upgrade to TCP/TLS Relay if truly stalled (< 20 KB/s for 20s).
+            if (trueAverageSpeed < 20 * 1024 && !this._forceRelayFallback && this.mode === 'anywhere') {
+              console.warn('[WebRTCTransport] TRUE STALL DETECTED! Avg speed: ' + Math.round(trueAverageSpeed / 1024) + ' KB/s. Upgrading once to TCP/TLS Relay.');
               this._forceRelayFallback = true;
               this._updateStatus('RECOVERING');
               this._attemptRecovery();
             }
 
-            // Reset window for next 15s block
+            // Reset window for next 20s block
             this._watchdogStartTime = now;
             this._watchdogBytes = actualSentBytes;
           }
