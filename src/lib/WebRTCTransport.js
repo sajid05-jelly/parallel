@@ -1,4 +1,4 @@
-import { ICE_SERVERS, NEARBY_ICE_SERVERS, WEBRTC_CHUNK_SIZE, HIGH_WATER_MARK, LOW_WATER_MARK, formatFileSize } from '../config/constants';
+import { ICE_SERVERS, NEARBY_ICE_SERVERS, WEBRTC_CHUNK_SIZE, MAX_WEBRTC_CHUNK_SIZE, CHUNK_OVERHEAD_BYTES, HIGH_WATER_MARK, LOW_WATER_MARK, formatFileSize } from '../config/constants';
 import { generateEncryptionKey, encryptChunk, base64urlEncode } from './crypto';
 import { createSession, updateSession, cancelSession } from './sessionManager';
 import { SupabaseSignaling } from './SupabaseSignaling';
@@ -68,6 +68,8 @@ export class WebRTCTransport {
     // Tracks the last chunk the receiver confirmed for the CURRENT file.
     this._currentFileAck = { fileId: null, lastAckedChunk: -1, ackedBytes: 0 };
     this._lastAckTime = 0;
+    // Flow-control waiters woken immediately on ACK (no 30-50ms polling)
+    this._ackWaiters = new Set();
 
     // FILE_COMPLETE signal from receiver
     this._fileCompleteReceived = false;
@@ -422,12 +424,23 @@ export class WebRTCTransport {
     this.dataChannel.onopen = () => {
       console.log('[WebRTCTransport] DataChannel opened');
       this._iceHealthy = true;
-      this._negotiatedChunkSize = WEBRTC_CHUNK_SIZE;
-
-      this.files = this.files.map(f => ({
-        ...f,
-        totalChunks: Math.ceil(f.size / this._negotiatedChunkSize)
-      }));
+      if (!this._manifestSent) {
+        // Negotiate from SCTP maxMessageSize (min of both peers), capped at 64KB.
+        // Only before manifest: totalChunks/resume offsets depend on this size,
+        // so it must never change mid-transfer on reconnect.
+        const maxMsg = this.peerConnection?.sctp?.maxMessageSize;
+        if (Number.isFinite(maxMsg) && maxMsg > CHUNK_OVERHEAD_BYTES) {
+          const usable = Math.floor((maxMsg - CHUNK_OVERHEAD_BYTES) / 1024) * 1024;
+          this._negotiatedChunkSize = Math.max(16384, Math.min(MAX_WEBRTC_CHUNK_SIZE, usable));
+        } else {
+          this._negotiatedChunkSize = WEBRTC_CHUNK_SIZE;
+        }
+        console.log(`[WebRTCTransport] Negotiated chunk size: ${this._negotiatedChunkSize} (sctp.maxMessageSize=${maxMsg})`);
+        this.files = this.files.map(f => ({
+          ...f,
+          totalChunks: Math.ceil(f.size / this._negotiatedChunkSize)
+        }));
+      }
 
       if (this.status === 'RECOVERING') {
         // Recovery succeeded — send loop is paused and will auto-resume
@@ -919,6 +932,7 @@ signalingState=${this.peerConnection?.signalingState}\n`);
         this._currentFileAck.ackedBytes = Math.max(this._currentFileAck.ackedBytes, ackReceivedBytes);
       }
       this._lastAckTime = Date.now();
+      this._notifyAckWaiters();
 
     } else if (msg.type === MESSAGE_TYPES.FILE_COMPLETE) {
       console.log('[WebRTCTransport] FILE_COMPLETE received');
@@ -998,6 +1012,35 @@ signalingState=${this.peerConnection?.signalingState}\n`);
   //  the last ACK'd position after a recovery.
   // ═══════════════════════════════════════════════════════════
 
+  _notifyAckWaiters() {
+    if (this._ackWaiters.size === 0) return;
+    const waiters = [...this._ackWaiters];
+    this._ackWaiters.clear();
+    waiters.forEach(resolve => resolve());
+  }
+
+  // Adaptive ACK window: ~0.35s of measured throughput, clamped 4-12MB.
+  // Fast LAN links get a big window (no ACK stalls); slow/mobile links stay at 4MB.
+  _ackWindowBytes() {
+    const speed = this.progress.speed || 0;
+    return Math.max(4 * 1024 * 1024, Math.min(12 * 1024 * 1024, speed * 0.35));
+  }
+
+  // Wait until in-flight bytes fit the ACK window. Wakes instantly on ACK;
+  // 250ms timeout is only a safety net (cancel/disconnect checks).
+  async _waitForAckWindow() {
+    while ((this._filePlaintextBytesSent - this._currentFileAck.ackedBytes) > this._ackWindowBytes()) {
+      if (this.isTransferCancelled || this.status === 'FAILED') throw new Error('Transfer cancelled');
+      if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') return;
+      this._updateProgressStats();
+      await new Promise(resolve => {
+        const wake = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => { this._ackWaiters.delete(wake); resolve(); }, 250);
+        this._ackWaiters.add(wake);
+      });
+    }
+  }
+
   async _sendFileInChunks(fileInfo) {
     const file = fileInfo.raw;
     const chunkSize = this._negotiatedChunkSize;
@@ -1005,9 +1048,7 @@ signalingState=${this.peerConnection?.signalingState}\n`);
 
     const DYNAMIC_HIGH_WATER_MARK = HIGH_WATER_MARK || 1 * 1024 * 1024;
     const DYNAMIC_LOW_WATER_MARK = LOW_WATER_MARK || 256 * 1024;
-    // MAX_IN_FLIGHT 4MB supports ~80MB/s at 50ms RTT without overflowing mobile SCTP buffers on large videos.
-    const MAX_IN_FLIGHT = 4 * 1024 * 1024;
-    const BATCH_SIZE = 16; 
+    const BATCH_SIZE = 16;
 
     if (this.dataChannel) {
       this.dataChannel.bufferedAmountLowThreshold = DYNAMIC_LOW_WATER_MARK;
@@ -1015,6 +1056,8 @@ signalingState=${this.peerConnection?.signalingState}\n`);
 
         let chunkIndex = 0;
     this._lastYieldTime = Date.now();
+    // Prefetched next batch (read+encrypted while current batch sends)
+    let prefetched = null; // { startIdx, promise }
 
     while (chunkIndex < totalChunks) {
       if (this.isTransferCancelled || this.status === 'FAILED') {
@@ -1042,6 +1085,7 @@ signalingState=${this.peerConnection?.signalingState}\n`);
           this._bytesSinceLastUpdate = 0;
           this._speedHistory = [];
           this._lastActualSentBytes = this.progress.sentBytes;
+          prefetched = null; // offsets changed — discard
         }
 
         // Re-set backpressure threshold on the (possibly new) DataChannel
@@ -1057,40 +1101,46 @@ signalingState=${this.peerConnection?.signalingState}\n`);
       }
 
       // ── Flow control: don't get too far ahead of receiver ACKs ──
-      while ((this._filePlaintextBytesSent - this._currentFileAck.ackedBytes) > MAX_IN_FLIGHT) {
-        if (this.isTransferCancelled || this.status === 'FAILED') throw new Error('Transfer cancelled');
-        if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') break; // Let pause check handle it
-        this._updateProgressStats();
-        await new Promise(r => setTimeout(r, 50));
-      }
+      await this._waitForAckWindow();
 
       // Re-check channel after flow control wait
       if (!this.dataChannel || this.dataChannel.readyState !== 'open') continue;
 
-      // ── Read and encrypt a batch of chunks in parallel to eliminate sequential WebCrypto overhead ──
-      const batchEnd = Math.min(totalChunks, chunkIndex + BATCH_SIZE);
-      const batchPromises = [];
-      for (let idx = chunkIndex; idx < batchEnd; idx++) {
-        const start = idx * chunkSize;
-        const end = Math.min(file.size, start + chunkSize);
-        const plaintextSize = end - start;
-        batchPromises.push(
-          file.slice(start, end).arrayBuffer()
-            .then(rawArrayBuffer => encryptChunk(this.encryptionKey, rawArrayBuffer))
-            .then(encryptedChunkPayload => ({
-              idx,
-              plaintextSize,
-              packet: encodeBinaryChunk({
-                fileId: fileInfo.id,
-                chunkIndex: idx,
-                totalChunks,
-                payloadBuffer: encryptedChunkPayload
-              })
-            }))
-        );
-      }
+      // ── Read+encrypt batches in parallel; prefetch next batch while sending
+      //    current one so file-read/WebCrypto never stalls the channel ──
+      const prepareBatch = (fromIdx) => {
+        const endIdx = Math.min(totalChunks, fromIdx + BATCH_SIZE);
+        const promises = [];
+        for (let idx = fromIdx; idx < endIdx; idx++) {
+          const start = idx * chunkSize;
+          const end = Math.min(file.size, start + chunkSize);
+          const plaintextSize = end - start;
+          promises.push(
+            file.slice(start, end).arrayBuffer()
+              .then(rawArrayBuffer => encryptChunk(this.encryptionKey, rawArrayBuffer))
+              .then(encryptedChunkPayload => ({
+                idx,
+                plaintextSize,
+                packet: encodeBinaryChunk({
+                  fileId: fileInfo.id,
+                  chunkIndex: idx,
+                  totalChunks,
+                  payloadBuffer: encryptedChunkPayload
+                })
+              }))
+          );
+        }
+        const promise = Promise.all(promises);
+        promise.catch(() => {}); // avoid unhandled rejection if discarded on resume
+        return { startIdx: fromIdx, endIdx, promise };
+      };
 
-      const preparedBatch = await Promise.all(batchPromises);
+      const batchEnd = Math.min(totalChunks, chunkIndex + BATCH_SIZE);
+      const current = (prefetched && prefetched.startIdx === chunkIndex)
+        ? prefetched
+        : prepareBatch(chunkIndex);
+      prefetched = batchEnd < totalChunks ? prepareBatch(batchEnd) : null;
+      const preparedBatch = await current.promise;
 
       for (const item of preparedBatch) {
         if (this.isTransferCancelled || this.status === 'FAILED') {
@@ -1102,12 +1152,7 @@ signalingState=${this.peerConnection?.signalingState}\n`);
         if (this.dataChannel.bufferedAmount > DYNAMIC_HIGH_WATER_MARK) {
           await this._waitForBufferDrain(DYNAMIC_LOW_WATER_MARK);
         }
-        while ((this._filePlaintextBytesSent - this._currentFileAck.ackedBytes) > MAX_IN_FLIGHT) {
-          if (this.isTransferCancelled || this.status === 'FAILED') throw new Error('Transfer cancelled');
-          if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') break;
-          this._updateProgressStats();
-          await new Promise(r => setTimeout(r, 30));
-        }
+        await this._waitForAckWindow();
         if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') {
           break;
         }
@@ -1267,14 +1312,14 @@ signalingState=${this.peerConnection?.signalingState}\n`);
       this._lastActualSentBytes = 0;
     }
 
-    if (dt >= 0.1) {
+    if (dt >= 0.25) {
       const buffered = this.dataChannel ? this.dataChannel.bufferedAmount : 0;
       const actualSentBytes = Math.max(0, this.progress.sentBytes - buffered);
 
       const currentSpeed = Math.max(0, actualSentBytes - this._lastActualSentBytes) / dt;
       
       this._speedHistory.push(currentSpeed);
-      if (this._speedHistory.length > 10) this._speedHistory.shift();
+      if (this._speedHistory.length > 8) this._speedHistory.shift();
 
       const rollingSpeed = this._speedHistory.reduce((a, b) => a + b, 0) / this._speedHistory.length;
       this.progress.speed = rollingSpeed;
@@ -1401,6 +1446,7 @@ actual throughput: ${formatFileSize(rollingSpeed)}/s
   async cancelPortal() {
     console.log('[WebRTCTransport] Cancelling portal transfer session');
     this.isTransferCancelled = true;
+    this._notifyAckWaiters();
     this._stopHeartbeat();
     this._stopWatchdog();
     this._releaseWakeLock();

@@ -48,32 +48,50 @@ export function generatePattern() {
     window.crypto.getRandomValues(array);
     return array[0] % max;
   };
-  
-  const targetLength = 4 + getRand(4); // 4, 5, 6, 7
-  const pattern = [];
-  const visited = new Set();
-  
-  while (pattern.length < targetLength) {
-    const nextNode = getRand(9);
-    
-    if (!visited.has(nextNode)) {
-      if (pattern.length > 0) {
-        const prevNode = pattern[pattern.length - 1];
-        const intermediate = INTERMEDIATES[`${prevNode},${nextNode}`];
-        if (intermediate !== undefined && !visited.has(intermediate)) {
-          pattern.push(intermediate);
-          visited.add(intermediate);
-        }
-      }
-      
-      if (!visited.has(nextNode)) {
-        pattern.push(nextNode);
-        visited.add(nextNode);
+
+  // Structured pattern only: every step goes to a neighbouring dot
+  // (horizontal, vertical or diagonal). No knight jumps like 9 -> 4,
+  // whose line crosses over other dots and is hard to draw back.
+  const neighbours = (node) => {
+    const row = Math.floor(node / 3);
+    const col = node % 3;
+    const result = [];
+    for (let r = row - 1; r <= row + 1; r++) {
+      for (let c = col - 1; c <= col + 1; c++) {
+        if (r < 0 || r > 2 || c < 0 || c > 2) continue;
+        if (r === row && c === col) continue;
+        result.push(r * 3 + c);
       }
     }
-  }
-  
-  return pattern;
+    return result;
+  };
+
+  const targetLength = 4 + getRand(4); // 4, 5, 6, 7
+
+  // Random walk with backtracking so we never get stuck in a dead end
+  // before reaching the target length.
+  const search = (pattern, visited) => {
+    if (pattern.length >= targetLength) return pattern;
+    const options = neighbours(pattern[pattern.length - 1])
+      .filter((n) => !visited.has(n));
+    // Shuffle options for randomness
+    for (let i = options.length - 1; i > 0; i--) {
+      const j = getRand(i + 1);
+      [options[i], options[j]] = [options[j], options[i]];
+    }
+    for (const next of options) {
+      visited.add(next);
+      pattern.push(next);
+      const found = search(pattern, visited);
+      if (found) return found;
+      pattern.pop();
+      visited.delete(next);
+    }
+    return null;
+  };
+
+  const start = getRand(9);
+  return search([start], new Set([start])) || [0, 1, 2, 5];
 }
 
 export function serializePattern(pattern) {

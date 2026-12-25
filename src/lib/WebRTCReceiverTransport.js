@@ -703,8 +703,8 @@ signalingState=${this.peerConnection?.signalingState}\n`);
       this.progress.receivedBytes += plaintextPayload.byteLength;
       this._bytesSinceLastUpdate += plaintextPayload.byteLength;
 
-      // Flow control: Send ACK periodically (every 512KB)
-      if (fileRecord.plaintextBytes - fileRecord.lastAckBytes >= 512 * 1024) {
+      // Flow control: Send ACK periodically (every 256KB — wakes sender sooner)
+      if (fileRecord.plaintextBytes - fileRecord.lastAckBytes >= 256 * 1024) {
         fileRecord.lastAckBytes = fileRecord.plaintextBytes;
         if (this.dataChannel?.readyState === 'open') {
           this.dataChannel.send(encodeControlMessage(MESSAGE_TYPES.ACK, {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import GlassCard from './GlassCard';
 
 const TransferProgress = ({ progress = {}, direction = 'sending', status }) => {
@@ -9,7 +9,9 @@ const TransferProgress = ({ progress = {}, direction = 'sending', status }) => {
   const fileName = typeof currentFile === 'object' && currentFile !== null ? currentFile.name : (currentFile || 'File');
   
   // Format Speed safely
-  const speedDisplay = typeof speed === 'number' ? `${(speed / (1024 * 1024)).toFixed(1)} MB/s` : (speed || '0 MB/s');
+  const speedDisplay = typeof speed === 'number'
+    ? (speed >= 1024 * 1024 ? `${(speed / (1024 * 1024)).toFixed(1)} MB/s` : `${Math.max(0, Math.round(speed / 1024))} KB/s`)
+    : (speed || '0 KB/s');
 
   // Format ETA safely
   let etaDisplay = 'Calculating...';
@@ -25,19 +27,6 @@ const TransferProgress = ({ progress = {}, direction = 'sending', status }) => {
 
   return (
     <div className="w-full max-w-md mx-auto">
-      <style>{`
-        @keyframes streamFlow {
-          0% { transform: translateX(-100%); opacity: 0; }
-          5% { opacity: 1; }
-          95% { opacity: 1; }
-          100% { transform: translateX(0%); opacity: 0; }
-        }
-        .data-packet {
-          animation: streamFlow 1.5s linear infinite;
-        }
-        .data-packet-2 { animation-delay: 0.5s; }
-        .data-packet-3 { animation-delay: 1.0s; }
-      `}</style>
       
       <GlassCard className={`flex flex-col p-8 rounded-[24px] w-full h-[340px] ${status === 'RECOVERING' ? 'border-[#D4A574]/40 animate-pulse shadow-[0_0_15px_rgba(212,165,116,0.2)]' : ''}`}>
         {/* Header */}
@@ -105,8 +94,8 @@ const TransferProgress = ({ progress = {}, direction = 'sending', status }) => {
 
           <div className="h-1.5 w-full bg-white/[0.05] rounded-full overflow-hidden shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)] mb-6 relative">
             <div 
-              className="h-full bg-gradient-to-r from-[#D4A574] via-[#5BA5A5] to-[#5BA5A5] rounded-full transition-all duration-300 ease-out relative progress-shimmer"
-              style={{ width: `${percentage}%` }}
+              className="h-full w-full origin-left bg-gradient-to-r from-[#D4A574] via-[#5BA5A5] to-[#5BA5A5] rounded-full transition-transform duration-300 ease-out will-change-transform relative progress-shimmer"
+              style={{ transform: `scaleX(${Math.min(100, Math.max(0, Number(percentage) || 0)) / 100})` }}
             >
               {/* Glossy tip */}
               <div className="absolute right-0 top-0 bottom-0 w-12 bg-gradient-to-r from-transparent to-white/40 blur-[1.5px]"></div>
@@ -150,5 +139,5 @@ const TransferProgress = ({ progress = {}, direction = 'sending', status }) => {
   );
 };
 
-export default TransferProgress;
+export default memo(TransferProgress);
 

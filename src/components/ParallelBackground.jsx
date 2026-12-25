@@ -1,7 +1,16 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState, memo } from 'react';
 
 const ParallelBackground = () => {
   const containerRef = useRef(null);
+  const [tabHidden, setTabHidden] = useState(false);
+
+  // Pause ring animation when tab is hidden (saves GPU/battery during transfer)
+  useEffect(() => {
+    const onVis = () => setTabHidden(document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+  const spinClass = `animate-[spin_180s_linear_infinite] ${tabHidden ? '[animation-play-state:paused]' : ''}`;
 
   useEffect(() => {
     // Only apply on devices with a fine pointer (desktop/mouse)
@@ -36,11 +45,11 @@ const ParallelBackground = () => {
       ></div>
 
       {/* Deep Cosmic Nebulae - Dimensional Depth */}
-      <div className="absolute -top-[20%] -right-[10%] w-[70%] h-[70%] rounded-full bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#113A40]/30 via-[#0A2226]/10 to-transparent blur-[100px]"></div>
+      <div className="absolute -top-[20%] -right-[10%] w-[70%] h-[70%] rounded-full bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#113A40]/30 via-[#0A2226]/10 to-transparent blur-[60px]"></div>
       
-      <div className="absolute -bottom-[20%] -left-[10%] w-[70%] h-[70%] rounded-full bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#2D1640]/30 via-[#180B24]/10 to-transparent blur-[100px]"></div>
+      <div className="absolute -bottom-[20%] -left-[10%] w-[70%] h-[70%] rounded-full bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#2D1640]/30 via-[#180B24]/10 to-transparent blur-[60px]"></div>
 
-      <div className="absolute top-[20%] left-[20%] w-[40%] h-[40%] rounded-full bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#402A16]/20 via-transparent to-transparent blur-[120px]"></div>
+      <div className="absolute top-[20%] left-[20%] w-[40%] h-[40%] rounded-full bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#402A16]/20 via-transparent to-transparent blur-[72px]"></div>
 
       {/* Tiny Cosmic Dust / Stars */}
       <svg className="absolute inset-0 w-full h-full opacity-30">
@@ -57,7 +66,7 @@ const ParallelBackground = () => {
 
       {/* BASE LAYER: Dimensional Rings / Intersecting Parallel Planes */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full min-w-[1200px] min-h-[1200px] flex justify-center items-center opacity-60">
-        <svg viewBox="0 0 1000 1000" className="w-[140%] h-[140%] animate-[spin_180s_linear_infinite]" style={{ transformOrigin: 'center' }}>
+        <svg viewBox="0 0 1000 1000" className={`w-[140%] h-[140%] will-change-transform ${spinClass}`} style={{ transformOrigin: 'center' }}>
           <defs>
             <linearGradient id="ring1" x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor="#5BA5A5" stopOpacity="0" />
@@ -93,7 +102,7 @@ const ParallelBackground = () => {
         }}
       >
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full min-w-[1200px] min-h-[1200px] flex justify-center items-center opacity-100 transition-opacity duration-300">
-          <svg viewBox="0 0 1000 1000" className="w-[140%] h-[140%] animate-[spin_180s_linear_infinite]" style={{ transformOrigin: 'center' }}>
+          <svg viewBox="0 0 1000 1000" className={`w-[140%] h-[140%] will-change-transform ${spinClass}`} style={{ transformOrigin: 'center' }}>
             <defs>
               <linearGradient id="ring1-glow" x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor="#5BA5A5" stopOpacity="0" />
@@ -124,4 +133,4 @@ const ParallelBackground = () => {
   );
 };
 
-export default ParallelBackground;
+export default memo(ParallelBackground);

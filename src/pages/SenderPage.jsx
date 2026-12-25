@@ -331,6 +331,7 @@ export default function SenderPage() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
+          className="w-full"
         >
           <QRScreen 
             transferUrl={transferUrl} 
@@ -413,7 +414,7 @@ export default function SenderPage() {
       
       <Navbar />
       
-      <main className="flex-grow flex items-center justify-center px-4 pt-24 pb-12 z-10 relative">
+      <main className="flex-grow flex items-center justify-center px-4 pt-24 pb-12 lg:pt-20 lg:pb-6 z-10 relative w-full">
         <AnimatePresence mode="wait">
           {renderContent()}
         </AnimatePresence>

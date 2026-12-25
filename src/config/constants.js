@@ -1,12 +1,18 @@
 
 export const MAX_FILES_PER_TRANSFER = Number(import.meta.env.VITE_MAX_FILES_PER_TRANSFER) || 50;
 
-// 32KB chunks double throughput vs 16KB while avoiding 48KB-64KB UDP fragmentation drops on mobile 4G/5G hotspots.
+// Fallback chunk size when SCTP maxMessageSize is unavailable.
 export const WEBRTC_CHUNK_SIZE = 32768; // 32 KB
+// Cap for negotiated chunk size. 64KB halves per-message/crypto overhead vs 32KB;
+// SCTP fragments internally, and receiver uses manifest totalChunks (no 32KB assumption).
+export const MAX_WEBRTC_CHUNK_SIZE = 65536; // 64 KB
+// Per-chunk overhead: 64B header + 12B AES-GCM IV + 16B GCM tag.
+export const CHUNK_OVERHEAD_BYTES = 92;
 
-// 1MB high-water / 256KB low-water saturates WAN/LAN links without overflowing mobile SCTP buffers during large videos
-export const HIGH_WATER_MARK = 1 * 1024 * 1024; // 1 MB
-export const LOW_WATER_MARK = 256 * 1024; // 256 KB
+// 2MB high-water / 512KB low-water keeps fast LAN/WAN links saturated; the ACK
+// window (adaptive, 4-12MB) still bounds how far ahead of the receiver we get.
+export const HIGH_WATER_MARK = 2 * 1024 * 1024; // 2 MB
+export const LOW_WATER_MARK = 512 * 1024; // 512 KB
 
 
 

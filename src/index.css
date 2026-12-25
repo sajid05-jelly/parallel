@@ -150,3 +150,14 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Transfer stream packets (moved out of TransferProgress inline style) */
+@keyframes streamFlow {
+  0% { transform: translateX(-100%); opacity: 0; }
+  5% { opacity: 1; }
+  95% { opacity: 1; }
+  100% { transform: translateX(0%); opacity: 0; }
+}
+.data-packet { animation: streamFlow 1.5s linear infinite; will-change: transform, opacity; }
+.data-packet-2 { animation-delay: 0.5s; }
+.data-packet-3 { animation-delay: 1.0s; }

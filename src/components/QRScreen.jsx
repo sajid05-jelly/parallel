@@ -54,10 +54,10 @@ const QRScreen = ({ transferUrl, fileCount, totalSize, expiryDate, onCopyLink, o
   const formattedSize = typeof totalSize === 'number' ? formatFileSize(totalSize) : totalSize;
 
   return (
-    <div className="w-full max-w-md mx-auto">
-      <GlassCard className="flex flex-col items-center text-center p-6 md:p-8">
+    <div className="w-full max-w-md sm:max-w-xl lg:max-w-3xl mx-auto px-1 lg:px-0">
+      <GlassCard className="flex flex-col items-center text-center p-5 sm:p-6 lg:p-8">
         
-        <div className="flex items-center gap-2 mb-6">
+        <div className="flex items-center gap-2 mb-6 lg:mb-4">
           <span className="relative flex h-3 w-3">
             {!isExpired && status === 'WAITING' && (
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#5BA5A5] opacity-75"></span>
@@ -83,7 +83,7 @@ const QRScreen = ({ transferUrl, fileCount, totalSize, expiryDate, onCopyLink, o
           <>
             {/* Tab switcher — QR Code / Pattern */}
             {pattern && pattern.length > 0 && (
-              <div className="flex w-full mb-6 bg-white/[0.04] rounded-xl p-1 border border-white/[0.06]">
+              <div className="flex w-full mb-6 lg:mb-4 bg-white/[0.04] rounded-xl p-1 border border-white/[0.06]">
                 <button
                   onClick={() => setActiveTab('qr')}
                   className={`flex-1 py-2 rounded-lg text-xs font-semibold tracking-wide transition-all duration-200 ${
@@ -130,6 +130,8 @@ const QRScreen = ({ transferUrl, fileCount, totalSize, expiryDate, onCopyLink, o
               </div>
             )}
 
+            <div className="w-full grid grid-cols-1 lg:grid-cols-2 lg:gap-10 items-center">
+            <div className="flex flex-col items-center">
             {/* QR Code tab content */}
             {activeTab === 'qr' && (
               <>
@@ -164,6 +166,8 @@ const QRScreen = ({ transferUrl, fileCount, totalSize, expiryDate, onCopyLink, o
               </>
             )}
 
+            </div>
+            <div className="flex flex-col items-center lg:items-stretch lg:text-left w-full">
             <p className="text-sm text-[#9CA3A2] mb-6">
               {fileCount} {fileCount === 1 ? 'file' : 'files'} · {formattedSize}
             </p>
@@ -204,14 +208,17 @@ const QRScreen = ({ transferUrl, fileCount, totalSize, expiryDate, onCopyLink, o
               </button>
             </div>
 
+            </div>
+            </div>
+
             {process.env.NODE_ENV === 'development' && (
-              <div className="w-full mt-6 p-3 rounded-xl bg-black/40 border border-white/10 text-left text-xs space-y-1 font-mono text-[#9CA3A2]">
-                <div className="text-amber-400 font-bold mb-1">[DEV Session Debug]</div>
+              <details className="w-full mt-4 p-3 rounded-xl bg-black/40 border border-white/10 text-left text-xs space-y-1 font-mono text-[#9CA3A2]">
+                <summary className="text-amber-400 font-bold mb-1 cursor-pointer">[DEV Session Debug]</summary>
                 <div>Status: <span className="text-white">{status}</span></div>
                 <div>Remaining: <span className="text-white">{remaining}s</span></div>
                 <div>URL Origin: <span className="text-teal-400">{transferUrl ? new URL(transferUrl).origin : 'N/A'}</span></div>
                 {pattern && <div>Pattern: <span className="text-teal-400">{pattern.join('-')}</span></div>}
-              </div>
+              </details>
             )}
           </>
         )}
