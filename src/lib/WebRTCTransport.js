@@ -263,8 +263,28 @@ export class WebRTCTransport {
   //  PEER CONNECTION SETUP
   // ═══════════════════════════════════════════════════════════
 
+  _getIceServers() {
+    if (this.mode === 'nearby') return NEARBY_ICE_SERVERS;
+    if (!this._forceRelayFallback) return ICE_SERVERS;
+
+    // Force TCP/TLS TURN relay URLs when UDP is blocked or stalled
+    return ICE_SERVERS.map(server => {
+      const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+      const tcpUrls = urls.filter(u =>
+        u.startsWith('turns:') || u.includes('transport=tcp')
+      );
+      if (tcpUrls.length > 0) {
+        return { ...server, urls: tcpUrls.length === 1 ? tcpUrls[0] : tcpUrls };
+      }
+      return server;
+    }).filter(server => {
+      const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+      return urls.some(u => u.startsWith('turns:') || u.includes('transport=tcp'));
+    });
+  }
+
   _setupPeerConnection() {
-    const selectedServers = this.mode === 'nearby' ? NEARBY_ICE_SERVERS : ICE_SERVERS;
+    const selectedServers = this._getIceServers();
     console.log(`[WebRTCTransport] Initializing RTCPeerConnection for mode [${this.mode}]`);
     this.peerConnection = new RTCPeerConnection({ iceServers: selectedServers });
 
@@ -273,9 +293,12 @@ export class WebRTCTransport {
     // Handle ICE Candidates
     this.peerConnection.onicecandidate = async (event) => {
         if (event.candidate && this.signaling) {
-          // Drop host candidates in anywhere mode to prevent throttled IPv6 connections
+          // Drop IPv6 host candidates in anywhere mode to prevent throttled IPv6 connections,
+          // while keeping IPv4 host candidates for fast same-Wi-Fi transfers.
           if (this.mode === 'anywhere' && event.candidate.candidate.includes('typ host')) {
-            return;
+            const parts = event.candidate.candidate.split(' ');
+            const ip = parts[4] || '';
+            if (ip.includes(':')) return;
           }
         console.log('[WebRTCTransport] Generating ICE candidate...');
         this._outgoingIceQueue.push(event.candidate);
@@ -497,8 +520,11 @@ iceConnectionState=${this.peerConnection?.iceConnectionState}
 signalingState=${this.peerConnection?.signalingState}\n`);
 
     try {
+      const needsRelaySwitch = this._forceRelayFallback && !this._relayApplied && this.mode === 'anywhere';
+
       // ── Phase 1: PC connected but DC dead → just recreate DC ──
-      if (this.peerConnection?.connectionState === 'connected' && 
+      if (!needsRelaySwitch &&
+          this.peerConnection?.connectionState === 'connected' && 
           ['connected', 'completed'].includes(this.peerConnection?.iceConnectionState)) {
         if (!this.dataChannel || this.dataChannel.readyState === 'closed' || this.dataChannel.readyState === 'closing') {
           console.log('[RECOVERY] Phase 1: PC connected but DataChannel dead — recreating DC');
@@ -524,16 +550,18 @@ signalingState=${this.peerConnection?.signalingState}\n`);
 
       // ── Phase 2: Wait 3s for natural ICE recovery ──
       // ICE 'disconnected' often self-heals without any intervention
-      console.log('[RECOVERY] Phase 2: Waiting 3s for natural ICE recovery...');
-      for (let i = 0; i < 15; i++) {
-        if (this.isTransferCancelled || this.status === 'FAILED') return;
-        if (this._isConnectionHealthy()) {
-          console.log('[RECOVERY] Phase 2 success: natural ICE recovery');
-          this._iceHealthy = true;
-          if (this.status === 'RECOVERING') this._updateStatus('TRANSFERRING');
-          return;
+      if (!needsRelaySwitch) {
+        console.log('[RECOVERY] Phase 2: Waiting 3s for natural ICE recovery...');
+        for (let i = 0; i < 15; i++) {
+          if (this.isTransferCancelled || this.status === 'FAILED') return;
+          if (this._isConnectionHealthy()) {
+            console.log('[RECOVERY] Phase 2 success: natural ICE recovery');
+            this._iceHealthy = true;
+            if (this.status === 'RECOVERING') this._updateStatus('TRANSFERRING');
+            return;
+          }
+          await new Promise(r => setTimeout(r, 200));
         }
-        await new Promise(r => setTimeout(r, 200));
       }
 
       // ── Phase 3: Controlled ICE restart (single-flight, max 5 attempts) ──
@@ -560,6 +588,18 @@ signalingState=${this.peerConnection?.signalingState}\n`);
           if (!this.peerConnection || this.peerConnection.signalingState === 'closed') {
             console.error('[RECOVERY] PeerConnection is closed — cannot restart ICE');
             break;
+          }
+
+          if (this._forceRelayFallback && !this._relayApplied && this.mode === 'anywhere') {
+            const relayServers = this._getIceServers();
+            if (relayServers.length > 0 && typeof this.peerConnection.setConfiguration === 'function') {
+              console.log('[RECOVERY] Switching RTCPeerConnection to TCP/TLS Relay policy');
+              this.peerConnection.setConfiguration({
+                iceServers: relayServers,
+                iceTransportPolicy: 'relay'
+              });
+              this._relayApplied = true;
+            }
           }
 
           // ── Single-flight: ONE offer, then wait for answer + connection ──
@@ -962,9 +1002,8 @@ signalingState=${this.peerConnection?.signalingState}\n`);
 
     const DYNAMIC_HIGH_WATER_MARK = HIGH_WATER_MARK || 512 * 1024;
     const DYNAMIC_LOW_WATER_MARK = LOW_WATER_MARK || 128 * 1024;
-    // MAX_IN_FLIGHT limits how far ahead of ACKs we can get.
-    // 2MB is a reasonable WAN BDP window limit without choking the ACKs
-    const MAX_IN_FLIGHT = 8 * 1024 * 1024; 
+    // MAX_IN_FLIGHT limits how far ahead of ACKs we can get without starving heartbeats.
+    const MAX_IN_FLIGHT = 4 * 1024 * 1024; 
 
     if (this.dataChannel) {
       this.dataChannel.bufferedAmountLowThreshold = DYNAMIC_LOW_WATER_MARK;
@@ -1216,21 +1255,19 @@ signalingState=${this.peerConnection?.signalingState}\n`);
         const watchdogElapsed = (now - this._watchdogStartTime) / 1000;
         
         if (this.status === 'TRANSFERRING' && buffered > 0) {
-          if (watchdogElapsed >= 15) { // Evaluate exactly every 15 seconds
+          if (watchdogElapsed >= 15) { // Evaluate every 15 seconds
             const bytesSentInWindow = actualSentBytes - this._watchdogBytes;
             const trueAverageSpeed = bytesSentInWindow / watchdogElapsed;
-            
-            if (trueAverageSpeed < 1000 * 1024) { // Less than 1 MB/s average over full 15s
-              console.warn('[WebRTCTransport] TRUE AVERAGE STALL DETECTED! Avg speed: ' + trueAverageSpeed + '/s. Forcing TCP/TLS Relay Fallback.');
-              
-              if (!this._forceRelayFallback) {
-                this._forceRelayFallback = true;
-                this._attemptRecovery();
-              } else {
-                this._attemptRecovery();
-              }
+
+            // Only trigger relay fallback if transfer is genuinely stalled (< 50 KB/s for 15s),
+            // and only switch once — never loop recovery on normal mobile/Wi-Fi speeds.
+            if (trueAverageSpeed < 50 * 1024 && !this._forceRelayFallback && this.mode === 'anywhere') {
+              console.warn('[WebRTCTransport] TRUE STALL DETECTED! Avg speed: ' + Math.round(trueAverageSpeed / 1024) + ' KB/s. Forcing TCP/TLS Relay Fallback.');
+              this._forceRelayFallback = true;
+              this._updateStatus('RECOVERING');
+              this._attemptRecovery();
             }
-            
+
             // Reset window for next 15s block
             this._watchdogStartTime = now;
             this._watchdogBytes = actualSentBytes;

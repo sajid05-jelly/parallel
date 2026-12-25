@@ -5,10 +5,9 @@ export const MAX_FILES_PER_TRANSFER = Number(import.meta.env.VITE_MAX_FILES_PER_
 // 64KB chunks can cause massive fragmentation drops on WAN. 16KB-32KB is much safer for SCTP over UDP.
 export const WEBRTC_CHUNK_SIZE = 16384; // STRICTLY 16KB TO PREVENT UDP FRAGMENTATION DROPS ON HOTSPOTS // 32KB
 
-// To prevent bufferbloat and SCTP congestion collapse, do not buffer 4MB in the OS.
-// Keep the high water mark around 512KB for a healthy pipeline.
-export const HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB
-export const LOW_WATER_MARK = 1 * 1024 * 1024; // 1 MB
+// Keep the high water mark at 1MB to saturate WAN/LAN links without causing mobile SCTP bufferbloat
+export const HIGH_WATER_MARK = 1 * 1024 * 1024; // 1 MB
+export const LOW_WATER_MARK = 256 * 1024; // 256 KB
 
 
 

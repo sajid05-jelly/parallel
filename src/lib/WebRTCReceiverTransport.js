@@ -190,7 +190,7 @@ export class WebRTCReceiverTransport {
 
     // Connection timeout — only fires if data channel never opens
     this._connectionTimeout = setTimeout(() => {
-      const safeStates = ['CONNECTED', 'WAITING', 'TRANSFERRING', 'COMPLETED'];
+      const safeStates = ['CONNECTED', 'WAITING', 'TRANSFERRING', 'RECOVERING', 'COMPLETED'];
       if (!safeStates.includes(this.status)) {
         console.warn('[ReceiverTransport] Connection timed out after 45s — status:', this.status);
         this.onError(new Error('Could not connect to sender. Check your network and try again.'));
