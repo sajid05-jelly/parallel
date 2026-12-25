@@ -1000,10 +1000,11 @@ signalingState=${this.peerConnection?.signalingState}\n`);
     const chunkSize = this._negotiatedChunkSize;
     const totalChunks = fileInfo.totalChunks;
 
-    const DYNAMIC_HIGH_WATER_MARK = HIGH_WATER_MARK || 512 * 1024;
-    const DYNAMIC_LOW_WATER_MARK = LOW_WATER_MARK || 128 * 1024;
-    // MAX_IN_FLIGHT limits how far ahead of ACKs we can get without starving heartbeats.
-    const MAX_IN_FLIGHT = 4 * 1024 * 1024; 
+    const DYNAMIC_HIGH_WATER_MARK = HIGH_WATER_MARK || 2 * 1024 * 1024;
+    const DYNAMIC_LOW_WATER_MARK = LOW_WATER_MARK || 512 * 1024;
+    // MAX_IN_FLIGHT limits how far ahead of ACKs we can get without choking WAN BDP.
+    const MAX_IN_FLIGHT = 8 * 1024 * 1024;
+    const BATCH_SIZE = 16; 
 
     if (this.dataChannel) {
       this.dataChannel.bufferedAmountLowThreshold = DYNAMIC_LOW_WATER_MARK;
@@ -1063,64 +1064,91 @@ signalingState=${this.peerConnection?.signalingState}\n`);
       // Re-check channel after flow control wait
       if (!this.dataChannel || this.dataChannel.readyState !== 'open') continue;
 
-      // ── Read and encrypt chunk ──
-      const start = chunkIndex * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
-      const chunkPlaintextSize = end - start;
+      // ── Read and encrypt a batch of chunks in parallel to eliminate sequential WebCrypto overhead ──
+      const batchEnd = Math.min(totalChunks, chunkIndex + BATCH_SIZE);
+      const batchPromises = [];
+      for (let idx = chunkIndex; idx < batchEnd; idx++) {
+        const start = idx * chunkSize;
+        const end = Math.min(file.size, start + chunkSize);
+        const plaintextSize = end - start;
+        batchPromises.push(
+          file.slice(start, end).arrayBuffer()
+            .then(rawArrayBuffer => encryptChunk(this.encryptionKey, rawArrayBuffer))
+            .then(encryptedChunkPayload => ({
+              idx,
+              plaintextSize,
+              packet: encodeBinaryChunk({
+                fileId: fileInfo.id,
+                chunkIndex: idx,
+                totalChunks,
+                payloadBuffer: encryptedChunkPayload
+              })
+            }))
+        );
+      }
 
-      const blobSlice = file.slice(start, end);
-      const rawArrayBuffer = await blobSlice.arrayBuffer();
-      const encryptedChunkPayload = await encryptChunk(this.encryptionKey, rawArrayBuffer);
+      const preparedBatch = await Promise.all(batchPromises);
 
-      const packet = encodeBinaryChunk({
-        fileId: fileInfo.id,
-        chunkIndex,
-        totalChunks,
-        payloadBuffer: encryptedChunkPayload
-      });
+      for (const item of preparedBatch) {
+        if (this.isTransferCancelled || this.status === 'FAILED') {
+          throw new Error('Transfer cancelled or failed');
+        }
+        if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') {
+          break; // Let outer loop handle pause/recovery
+        }
+        if (this.dataChannel.bufferedAmount > DYNAMIC_HIGH_WATER_MARK) {
+          await this._waitForBufferDrain(DYNAMIC_LOW_WATER_MARK);
+        }
+        while ((this._filePlaintextBytesSent - this._currentFileAck.ackedBytes) > MAX_IN_FLIGHT) {
+          if (this.isTransferCancelled || this.status === 'FAILED') throw new Error('Transfer cancelled');
+          if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') break;
+          this._updateProgressStats();
+          await new Promise(r => setTimeout(r, 30));
+        }
+        if (!this._iceHealthy || !this.dataChannel || this.dataChannel.readyState !== 'open') {
+          break;
+        }
 
-      // ── Send with retry ──
-      let sent = false;
-      let sendAttempts = 0;
-      while (!sent && sendAttempts < 3) {
-        if (this.isTransferCancelled || this.status === 'FAILED') throw new Error('Transfer cancelled');
-        if (!this.dataChannel || this.dataChannel.readyState !== 'open') break; // Let pause check handle it
-        try {
-          this.dataChannel.send(packet);
-          sent = true;
-        } catch (e) {
-          sendAttempts++;
-          if (e.name === 'TypeError' || e.name === 'OperationError' || (e.message && e.message.toLowerCase().includes('buffer'))) {
-            console.warn(`[TRANSFER] Send buffer error on chunk ${chunkIndex}, backing off...`);
-            await new Promise(r => setTimeout(r, 100));
-            if (this.dataChannel?.bufferedAmount > DYNAMIC_HIGH_WATER_MARK) {
-              await this._waitForBufferDrain(DYNAMIC_LOW_WATER_MARK);
+        // ── Send with retry ──
+        let sent = false;
+        let sendAttempts = 0;
+        while (!sent && sendAttempts < 3) {
+          if (this.isTransferCancelled || this.status === 'FAILED') throw new Error('Transfer cancelled');
+          if (!this.dataChannel || this.dataChannel.readyState !== 'open') break;
+          try {
+            this.dataChannel.send(item.packet);
+            sent = true;
+          } catch (e) {
+            sendAttempts++;
+            if (e.name === 'TypeError' || e.name === 'OperationError' || (e.message && e.message.toLowerCase().includes('buffer'))) {
+              console.warn(`[TRANSFER] Send buffer error on chunk ${item.idx}, backing off...`);
+              await new Promise(r => setTimeout(r, 50));
+              if (this.dataChannel?.bufferedAmount > DYNAMIC_HIGH_WATER_MARK) {
+                await this._waitForBufferDrain(DYNAMIC_LOW_WATER_MARK);
+              }
+            } else {
+              break;
             }
-          } else {
-            // Channel probably closed — will be caught by pause check
-            break;
           }
         }
-      }
 
-      if (!sent) {
-        // Failed to send — don't advance chunkIndex, let pause check handle recovery
-        continue;
-      }
-
-      this._filePlaintextBytesSent += chunkPlaintextSize;
-      this.progress.sentBytes = this._completedFilesBytes + this._filePlaintextBytesSent;
-      this._bytesSinceLastUpdate += chunkPlaintextSize;
-
-      this._updateProgressStats();
-
-      // Yield to browser event loop to allow ACKs and UI updates
-        if (Date.now() - this._lastYieldTime > 10) {
-          await new Promise(r => setTimeout(r, 0));
-          this._lastYieldTime = Date.now();
+        if (!sent) {
+          break; // Outer loop will retry from chunkIndex
         }
 
-      chunkIndex++;
+        this._filePlaintextBytesSent += item.plaintextSize;
+        this.progress.sentBytes = this._completedFilesBytes + this._filePlaintextBytesSent;
+        this._bytesSinceLastUpdate += item.plaintextSize;
+        chunkIndex = item.idx + 1;
+
+        this._updateProgressStats();
+      }
+
+      // Yield to browser event loop periodically to allow ACKs and UI updates without timer-clamping overhead
+      if (Date.now() - this._lastYieldTime > 30) {
+        await new Promise(r => setTimeout(r, 0));
+        this._lastYieldTime = Date.now();
+      }
     }
   }
 
@@ -1259,10 +1287,10 @@ signalingState=${this.peerConnection?.signalingState}\n`);
             const bytesSentInWindow = actualSentBytes - this._watchdogBytes;
             const trueAverageSpeed = bytesSentInWindow / watchdogElapsed;
 
-            // Only trigger relay fallback if transfer is genuinely stalled (< 50 KB/s for 15s),
-            // and only switch once — never loop recovery on normal mobile/Wi-Fi speeds.
-            if (trueAverageSpeed < 50 * 1024 && !this._forceRelayFallback && this.mode === 'anywhere') {
-              console.warn('[WebRTCTransport] TRUE STALL DETECTED! Avg speed: ' + Math.round(trueAverageSpeed / 1024) + ' KB/s. Forcing TCP/TLS Relay Fallback.');
+            // Upgrade ONCE to TCP/TLS Relay if carrier UDP throttling (< 450 KB/s for 15s) or stall is detected.
+            // Never loop recovery once already on TCP/TLS relay.
+            if (trueAverageSpeed < 450 * 1024 && !this._forceRelayFallback && this.mode === 'anywhere') {
+              console.warn('[WebRTCTransport] UDP THROTTLE / STALL DETECTED! Avg speed: ' + Math.round(trueAverageSpeed / 1024) + ' KB/s. Upgrading once to TCP/TLS Relay.');
               this._forceRelayFallback = true;
               this._updateStatus('RECOVERING');
               this._attemptRecovery();

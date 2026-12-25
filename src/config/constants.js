@@ -1,13 +1,12 @@
 
 export const MAX_FILES_PER_TRANSFER = Number(import.meta.env.VITE_MAX_FILES_PER_TRANSFER) || 50;
 
-// WebRTC DataChannel chunking configuration
-// 64KB chunks can cause massive fragmentation drops on WAN. 16KB-32KB is much safer for SCTP over UDP.
-export const WEBRTC_CHUNK_SIZE = 16384; // STRICTLY 16KB TO PREVENT UDP FRAGMENTATION DROPS ON HOTSPOTS // 32KB
+// 48KB chunks stay safely under the 64KB SCTP limit across all browsers while tripling throughput vs 16KB.
+export const WEBRTC_CHUNK_SIZE = 49152; // 48 KB
 
-// Keep the high water mark at 1MB to saturate WAN/LAN links without causing mobile SCTP bufferbloat
-export const HIGH_WATER_MARK = 1 * 1024 * 1024; // 1 MB
-export const LOW_WATER_MARK = 256 * 1024; // 256 KB
+// 2MB high-water / 512KB low-water saturates high-BDP WAN links without causing mobile SCTP bufferbloat
+export const HIGH_WATER_MARK = 2 * 1024 * 1024; // 2 MB
+export const LOW_WATER_MARK = 512 * 1024; // 512 KB
 
 
 
