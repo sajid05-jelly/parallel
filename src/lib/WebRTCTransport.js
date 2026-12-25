@@ -90,7 +90,7 @@ export class WebRTCTransport {
         raw: file,
         id: crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11),
         name: file.name,
-        relativePath: item.relativePath || file.webkitRelativePath || file._relativePath || '',
+        relativePath: file.webkitRelativePath || file._relativePath || '',
         size: file.size,
         type: file.type || 'application/octet-stream',
       };
