@@ -90,6 +90,7 @@ export class WebRTCTransport {
         raw: file,
         id: crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11),
         name: file.name,
+        relativePath: item.relativePath || file.webkitRelativePath || file._relativePath || '',
         size: file.size,
         type: file.type || 'application/octet-stream',
       };
@@ -850,6 +851,7 @@ signalingState=${this.peerConnection?.signalingState}\n`);
       files: this.files.map(f => ({
         id: f.id,
         name: f.name,
+        relativePath: f.relativePath || '',
         size: f.size,
         type: f.type,
         totalChunks: f.totalChunks

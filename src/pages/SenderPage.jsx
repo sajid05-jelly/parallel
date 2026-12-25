@@ -59,8 +59,8 @@ export default function SenderPage() {
     }
   }, [status]);
 
-  const handleFilesSelected = (fileList) => {
-    addFiles(fileList);
+  const handleFilesSelected = (fileList, options) => {
+    addFiles(fileList, options);
   };
 
   const totalSize = files.reduce((acc, f) => acc + f.size, 0);

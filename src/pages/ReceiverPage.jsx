@@ -272,6 +272,80 @@ export default function ReceiverPage({ token, keyString }) {
     }
   }, [getCompletedFileBlob]);
 
+  // Download entire received folder as a single ZIP preserving exact folder structure
+  const handleDownloadFolderZip = useCallback(async (folderName) => {
+    try {
+      setZippingCategory('FOLDER');
+      const { zip } = await import('fflate');
+      const zipData = {};
+      for (let i = 0; i < files.length; i++) {
+        const blobData = getCompletedFileBlob(i);
+        if (blobData && blobData.blob) {
+          const entryPath = blobData.relativePath || files[i]?.relativePath || blobData.filename;
+          const arrayBuffer = await blobData.blob.arrayBuffer();
+          zipData[entryPath] = new Uint8Array(arrayBuffer);
+        }
+      }
+
+      await new Promise((resolve, reject) => {
+        zip(zipData, { level: 0 }, (err, zipped) => {
+          if (err) return reject(err);
+          const blob = new Blob([zipped], { type: 'application/zip' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${folderName || 'PARALLEL_FOLDER'}.zip`;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          resolve();
+        });
+      });
+    } catch (err) {
+      console.error('Folder ZIP creation failed:', err);
+      alert('Failed to create folder ZIP file.');
+    } finally {
+      setZippingCategory(null);
+    }
+  }, [files, getCompletedFileBlob]);
+
+  // Save entire received folder directly to disk (Desktop Chrome / Edge)
+  const handleSaveFolderDirect = useCallback(async () => {
+    if (typeof window.showDirectoryPicker !== 'function') return;
+    try {
+      setZippingCategory('FOLDER_DIRECT');
+      const rootDir = await window.showDirectoryPicker({ mode: 'readwrite' });
+
+      for (let i = 0; i < files.length; i++) {
+        const blobData = getCompletedFileBlob(i);
+        if (!blobData || !blobData.blob) continue;
+
+        const relPath = blobData.relativePath || files[i]?.relativePath || blobData.filename;
+        const parts = relPath.split('/').filter(Boolean);
+        const fileName = parts.pop() || blobData.filename;
+
+        let currentDir = rootDir;
+        for (const folderPart of parts) {
+          currentDir = await currentDir.getDirectoryHandle(folderPart, { create: true });
+        }
+
+        const fileHandle = await currentDir.getFileHandle(fileName, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(blobData.blob);
+        await writable.close();
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.error('Direct folder save failed:', err);
+        alert('Could not save folder directly. Try Download Folder (.zip) instead.');
+      }
+    } finally {
+      setZippingCategory(null);
+    }
+  }, [files, getCompletedFileBlob]);
+
   // Called when the user taps Download for a specific file index
   const downloadFile = useCallback(async (idx) => {
     const item = getCompletedFileBlob(idx);
@@ -665,6 +739,46 @@ export default function ReceiverPage({ token, keyString }) {
                 </motion.div>
                 <h2 className="text-3xl font-light mb-2 text-[#F5F5F2]">Transfer Complete</h2>
                 <p className="text-[#9CA3A2] text-sm mb-4">{files.length} {files.length === 1 ? 'file' : 'files'} &middot; {formatFileSize(totalSize)} received &amp; verified.</p>
+
+                {(() => {
+                  const firstFolderFile = files.find((f) => f.relativePath && f.relativePath.includes('/'));
+                  if (!firstFolderFile) return null;
+                  const rootFolderName = firstFolderFile.relativePath.split('/')[0] || 'Folder';
+                  const canSaveDirect = typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+                  return (
+                    <div className="w-full mb-5 p-4 rounded-2xl bg-[#5BA5A5]/10 border border-[#5BA5A5]/30 flex flex-col sm:flex-row items-center justify-between gap-3 text-left">
+                      <div>
+                        <p className="text-sm font-medium text-[#F5F5F2] flex items-center gap-2">
+                          <span>📂</span>
+                          <span>Folder: {rootFolderName}</span>
+                        </p>
+                        <p className="text-xs text-[#9CA3A2] mt-0.5">
+                          Download all {files.length} files with original folder structure
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canSaveDirect && (
+                          <button
+                            type="button"
+                            onClick={handleSaveFolderDirect}
+                            disabled={Boolean(zippingCategory)}
+                            className="px-4 py-2 rounded-xl bg-[#5BA5A5] text-[#050808] font-medium text-xs hover:bg-[#6cb8b8] transition-all disabled:opacity-50"
+                          >
+                            {zippingCategory === 'FOLDER_DIRECT' ? 'Saving...' : 'Save Folder to PC'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadFolderZip(rootFolderName)}
+                          disabled={Boolean(zippingCategory)}
+                          className="px-4 py-2 rounded-xl bg-white text-[#090A0A] font-medium text-xs hover:bg-white/90 transition-all disabled:opacity-50"
+                        >
+                          {zippingCategory === 'FOLDER' ? 'Zipping...' : 'Download Folder (.zip)'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 
                 <div className="w-full max-h-[60vh] overflow-y-auto mb-6 text-left custom-scrollbar pr-2">
                   {(() => {

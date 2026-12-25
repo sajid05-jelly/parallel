@@ -1,8 +1,49 @@
 import React, { useRef, useState } from 'react';
 
+const readDirectoryEntry = (entry, pathPrefix = '') => {
+  return new Promise((resolve) => {
+    if (entry.isFile) {
+      entry.file((file) => {
+        if (pathPrefix) {
+          try {
+            Object.defineProperty(file, '_relativePath', {
+              value: `${pathPrefix}${file.name}`,
+              configurable: true,
+            });
+          } catch (_) {
+            file._relativePath = `${pathPrefix}${file.name}`;
+          }
+        }
+        resolve([file]);
+      }, () => resolve([]));
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const allEntries = [];
+      const readBatch = () => {
+        reader.readEntries(async (entries) => {
+          if (!entries.length) {
+            const nested = await Promise.all(
+              allEntries.map((child) => readDirectoryEntry(child, `${pathPrefix}${entry.name}/`))
+            );
+            resolve(nested.flat());
+          } else {
+            allEntries.push(...entries);
+            readBatch();
+          }
+        }, () => resolve([]));
+      };
+      readBatch();
+    } else {
+      resolve([]);
+    }
+  });
+};
+
 const UploadPortal = ({ onFilesSelected, disabled = false }) => {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef(null);
+  const zipInputRef = useRef(null);
+  const folderInputRef = useRef(null);
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -14,11 +55,26 @@ const UploadPortal = ({ onFilesSelected, disabled = false }) => {
     setIsDragging(false);
   };
 
-  const handleDrop = (e) => {
+  const handleDrop = async (e) => {
     e.preventDefault();
     setIsDragging(false);
     
     if (disabled) return;
+
+    const items = e.dataTransfer?.items;
+    if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
+      const entries = Array.from(items)
+        .map((item) => item.webkitGetAsEntry())
+        .filter(Boolean);
+      const hasDirectory = entries.some((entry) => entry.isDirectory);
+      if (hasDirectory) {
+        const collected = (await Promise.all(entries.map((entry) => readDirectoryEntry(entry)))).flat();
+        if (collected.length > 0) {
+          onFilesSelected(collected, { isFolder: true });
+        }
+        return;
+      }
+    }
     
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const filesArray = Array.from(e.dataTransfer.files);
@@ -26,7 +82,7 @@ const UploadPortal = ({ onFilesSelected, disabled = false }) => {
     }
   };
 
-  const handleFileInputChange = (e) => {
+  const handleFileInputChange = (e, options = {}) => {
     const t0 = performance.now();
     console.log(`[IOS PICKER] change event received at ${t0.toFixed(1)}ms`);
     
@@ -38,7 +94,7 @@ const UploadPortal = ({ onFilesSelected, disabled = false }) => {
       const t2 = performance.now();
       console.log(`[IOS PICKER] Array.from completed at ${t2.toFixed(1)}ms (took ${(t2 - t1).toFixed(1)}ms)`);
       
-      onFilesSelected(filesArray);
+      onFilesSelected(filesArray, options);
       
       const t3 = performance.now();
       console.log(`[IOS PICKER] handler completed at ${t3.toFixed(1)}ms (total JS time: ${(t3 - t0).toFixed(1)}ms)`);
@@ -53,6 +109,22 @@ const UploadPortal = ({ onFilesSelected, disabled = false }) => {
     }
   };
 
+  const handleZipButtonClick = (e) => {
+    e.stopPropagation();
+    if (!disabled && zipInputRef.current) {
+      zipInputRef.current.value = '';
+      zipInputRef.current.click();
+    }
+  };
+
+  const handleFolderButtonClick = (e) => {
+    e.stopPropagation();
+    if (!disabled && folderInputRef.current) {
+      folderInputRef.current.value = '';
+      folderInputRef.current.click();
+    }
+  };
+
   return (
     <>
       <input 
@@ -60,7 +132,24 @@ const UploadPortal = ({ onFilesSelected, disabled = false }) => {
         multiple
         className="hidden" 
         ref={fileInputRef}
-        onChange={handleFileInputChange}
+        onChange={(e) => handleFileInputChange(e)}
+      />
+      <input
+        type="file"
+        multiple
+        accept=".zip,.rar,.7z,.tar,.gz,application/zip,application/x-zip-compressed"
+        className="hidden"
+        ref={zipInputRef}
+        onChange={(e) => handleFileInputChange(e)}
+      />
+      <input
+        type="file"
+        multiple
+        webkitdirectory=""
+        directory=""
+        className="hidden"
+        ref={folderInputRef}
+        onChange={(e) => handleFileInputChange(e, { isFolder: true })}
       />
       <div 
         onDragOver={handleDragOver}
@@ -103,17 +192,45 @@ const UploadPortal = ({ onFilesSelected, disabled = false }) => {
             <div className="flex-grow border-t border-white/[0.05]"></div>
           </div>
 
-          <button 
-            type="button"
-            onClick={handleButtonClick}
-            disabled={disabled}
-            className="px-8 py-3 rounded-xl bg-white text-[#090A0A] font-medium text-[13px] hover:bg-white/90 active:scale-[0.98] transition-all shadow-[0_2px_12px_rgba(255,255,255,0.08)] disabled:opacity-50 disabled:cursor-not-allowed mb-4"
-          >
-            Browse files
-          </button>
+          <div className="relative z-10 flex flex-wrap items-center justify-center gap-3 px-4 mb-4">
+            <button 
+              type="button"
+              onClick={handleButtonClick}
+              disabled={disabled}
+              className="px-7 py-3 rounded-xl bg-white text-[#090A0A] font-medium text-[13px] hover:bg-white/90 active:scale-[0.98] transition-all shadow-[0_2px_12px_rgba(255,255,255,0.08)] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Browse files
+            </button>
+
+            <button
+              type="button"
+              onClick={handleZipButtonClick}
+              disabled={disabled}
+              className="hidden sm:inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#F3F4F6] font-medium text-[13px] hover:bg-white/[0.12] hover:border-white/[0.2] active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 8v13H3V8" />
+                <path d="M1 3h22v5H1z" />
+                <path d="M10 12h4" />
+              </svg>
+              Browse ZIP
+            </button>
+
+            <button
+              type="button"
+              onClick={handleFolderButtonClick}
+              disabled={disabled}
+              className="hidden sm:inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#5BA5A5]/15 border border-[#5BA5A5]/35 text-[#8CE0E0] font-medium text-[13px] hover:bg-[#5BA5A5]/25 hover:border-[#5BA5A5]/50 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              Select Folder
+            </button>
+          </div>
           
-          <p className="text-[12px] text-[#6B7280]">
-            Photos, videos, and documents of any size
+          <p className="text-[12px] text-[#6B7280] px-4">
+            Photos, videos, ZIP archives, folders &amp; documents of any size
           </p>
         </div>
       </div>

@@ -792,7 +792,14 @@ signalingState=${this.peerConnection?.signalingState}\n`);
     console.log(`[ReceiverTransport] ✓ File verified: ${info.name} (${blob.size} bytes)`);
 
     const file = new File([blob], info.name, { type: mimeType, lastModified: Date.now() });
-    this.completedFiles.push({ file, blob, filename: info.name, mimeType, fileId });
+    this.completedFiles.push({
+      file,
+      blob,
+      filename: info.name,
+      relativePath: info.relativePath || '',
+      mimeType,
+      fileId
+    });
 
     // Mark as assembled (idempotency)
     this._assembledFileIds.add(fileId);

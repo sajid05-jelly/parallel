@@ -9,7 +9,8 @@ import {
 } from '../config/constants';
 
 function fileKey(file) {
-  return `${file.name}::${file.size}::${file.lastModified}`;
+  const path = file.webkitRelativePath || file._relativePath || file.name;
+  return `${path}::${file.size}::${file.lastModified}`;
 }
 
 export function useTransfer() {
@@ -108,12 +109,14 @@ export function useTransfer() {
     };
   }, [status, token]);
 
-  const addFiles = useCallback((fileList) => {
+  const addFiles = useCallback((fileList, options = {}) => {
     const t0 = performance.now();
     if (!fileList) return { added: [], errors: [] };
     
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return { added: [], errors: [] };
+
+    const isFolder = Boolean(options?.isFolder) || incoming.some((f) => Boolean(f.webkitRelativePath || f._relativePath));
 
     let finalErrors = [];
     let finalAdded = [];
@@ -138,18 +141,20 @@ export function useTransfer() {
           continue;
         }
 
-        if (currentCount >= MAX_FILES_PER_TRANSFER) {
+        if (!isFolder && currentCount >= MAX_FILES_PER_TRANSFER) {
           errors.push(`Maximum ${MAX_FILES_PER_TRANSFER} files allowed.`);
           break;
         }
 
         const category = getFileTypeCategory(file);
+        const relativePath = file.webkitRelativePath || file._relativePath || '';
 
         const fileData = {
           id: Math.random().toString(36).substring(2, 11) + Date.now().toString(36),
           _key: key,
           file, 
           name: file.name,
+          relativePath,
           size: file.size,
           type: file.type || '',
           category,
